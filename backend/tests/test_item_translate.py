@@ -437,3 +437,92 @@ def test_cli_answer_with_a_dropped_line_still_gets_the_known_base():
     reply = ENGLISH_HELM.replace("Soldier Greathelm", "Soldier's Great Helmet") + "\nMade up\nOne more line"
     out = asyncio.run(translate_item_to_english(source, runner=_runner(reply)))
     assert out["ok"] is True and "\nSoldier Greathelm\n" in out["text"]
+
+
+JAPANESE_RING = """アイテムクラス: 指輪
+レアリティ: ユニーク
+ヴェンターのギャンブル
+金の指輪
+--------
+装備条件：レベル 64
+--------
+アイテムレベル: 80
+--------
+{ ユニークモッド — ライフ }
+最大ライフ +17(0-80)
+火耐性 +15%"""
+
+JAPANESE_BOW = """アイテムクラス: 弓
+レアリティ: ノーマル
+粗雑な弓
+--------
+物理ダメージ: 6-9
+秒間アタック回数: 1.20
+--------
+アイテムレベル: 2"""
+
+
+def test_japanese_item_uses_game_data_without_cli():
+    calls = []
+    out = asyncio.run(translate_item_to_english(JAPANESE_RING.replace("\n", "\r\n"), runner=_runner(None, calls)))
+    assert out["source"] == "game data" and not calls
+    assert out["text"] == """Item Class: Rings
+Rarity: Unique
+Ventor's Gamble
+Gold Ring
+--------
+Requires: Level 64
+--------
+Item Level: 80
+--------
++17(0-80) to maximum Life
++15% to Fire Resistance"""
+
+
+def test_japanese_overlay_recognises_headers_slots_and_stats():
+    from app.item_compare import compare_item_against_build
+    from app.item_parser import is_poe_item_text, parse_poe2_items
+
+    assert is_poe_item_text(JAPANESE_RING)
+    result = compare_item_against_build(JAPANESE_RING)
+    assert result["matched_slot"] == "leftRing"
+    item = result["candidate"]
+    assert item["name"] == "ヴェンターのギャンブル"
+    assert item["rarity"] == "Unique"
+    assert item["item_level"] == 80
+    assert item["highlights"]["max_life"] == 17
+    assert item["resistances"]["fire"] == 15
+    items = parse_poe2_items(TURKISH_BOW + "\n" + JAPANESE_RING + "\n" + JAPANESE_BOW)
+    assert len(items) == 3 and items[-1]["properties"]["attacks_per_second"] == 1.2
+
+
+def test_japanese_weapon_base_is_checked():
+    good = item_translate.translate_item_offline(JAPANESE_BOW)
+    assert good["ok"] and "Crude Bow" in good["text"]
+    bad = item_translate.translate_item_offline(JAPANESE_BOW.replace("6-9", "9000-9999"))
+    assert not bad["ok"] and not bad["cli_can_help"]
+
+
+def test_unknown_japanese_mod_uses_cli_but_preserves_known_lines():
+    source = JAPANESE_RING + "\n未知のモッド"
+    reply = item_translate.translate_item_offline(JAPANESE_RING)["text"].replace("Gold Ring", "Iron Ring")
+    calls = []
+    runner = _runner(reply + "\nUnknown modifier", calls)
+    first = asyncio.run(translate_item_to_english(source, runner=runner))
+    second = asyncio.run(translate_item_to_english(source, runner=runner))
+    assert len(calls) == 1 and second["cached"]
+    assert first["text"] == second["text"] == item_translate.english_text_for_metrics(source)
+    assert "Gold Ring" in first["text"] and "Unknown modifier" in first["text"]
+
+
+def test_language_selection_requires_unambiguous_labels(monkeypatch):
+    from app import item_text_table as tables
+
+    table = tables.ItemTextTable({"labels": {"Classe": "Item Class", "Rareté": "Rarity"}})
+    monkeypatch.setattr(tables, "installed_tables", lambda: (table,))
+    assert tables.table_for_item("Classe: X\nRareté: Y\n指輪") is table
+    assert tables.table_for_item("Rareté: Y\n指輪") is table
+    assert tables.table_for_item("Unknown: X\n指輪") is None
+    monkeypatch.setattr(tables, "installed_tables", lambda: (table, table))
+    assert tables.table_for_item("Classe: X\nRareté: Y") is None
+    assert tables.table_for_item(JAPANESE_RING, "japanese").language == "Japanese"

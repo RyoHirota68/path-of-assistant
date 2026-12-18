@@ -4,6 +4,8 @@ import re
 from functools import lru_cache
 from typing import Any
 
+from app.item_text_table import installed_tables, table_for_item
+
 SECTION_SEP = "--------"
 
 RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)")
@@ -117,9 +119,8 @@ def is_poe_item_text(text: str) -> bool:
     """Quickly detect whether a string contains a PoE 2 Ctrl+C item block (English, Turkish, or other locales)."""
     if SECTION_SEP not in text:
         return False
-    return any(prefix in text for prefix in RARITY_PREFIXES) or any(
-        prefix in text for prefix in ITEM_CLASS_PREFIXES
-    )
+    classes, rarities = _known_header_labels()
+    return any(_has_label(line.strip(), classes + rarities) for line in text.splitlines())
 
 
 NOT_AN_ITEM_MESSAGE = (
@@ -140,18 +141,12 @@ def _known_header_labels() -> tuple[tuple[str, ...], tuple[str, ...]]:
     """
     item_class = {p.rstrip(":").lower() for p in ITEM_CLASS_PREFIXES}
     rarity = {p.rstrip(":").lower() for p in RARITY_PREFIXES}
-    try:
-        from app.item_text_table import DATA_DIR, load_table
-
-        for path in sorted(DATA_DIR.glob("item_text_*.json")):
-            table = load_table(path.stem[len("item_text_"):])
-            for local, english in (table.labels if table else {}).items():
-                if english == "Item Class":
-                    item_class.add(local.lower())
-                elif english == "Rarity":
-                    rarity.add(local.lower())
-    except Exception:  # a missing or broken table leaves the built-in labels
-        pass
+    for table in installed_tables():
+        for local, english in table.labels.items():
+            if english == "Item Class":
+                item_class.add(local)
+            elif english == "Rarity":
+                rarity.add(local)
     return tuple(sorted(item_class)), tuple(sorted(rarity))
 
 
@@ -235,14 +230,17 @@ def parse_single_item(raw_text: str) -> dict[str, Any]:
     }
 
     # Section 0: Header (Item Class, Rarity, Name, Base Type)
+    table = table_for_item(cleaned)
     header = sections[0]
     remaining_header: list[str] = []
+    classes, rarities = _known_header_labels()
     for line in header:
-        if line.startswith(ITEM_CLASS_PREFIXES):
-            result["item_class"] = line.split(":", 1)[1].strip()
-        elif line.startswith(RARITY_PREFIXES):
-            raw_rarity = line.split(":", 1)[1].strip()
-            result["rarity"] = RARITY_NORMALIZE.get(raw_rarity.lower(), raw_rarity)
+        if _has_label(line, classes):
+            result["item_class"] = re.split("[:：]", line, maxsplit=1)[1].strip()
+        elif _has_label(line, rarities):
+            raw_rarity = re.split("[:：]", line, maxsplit=1)[1].strip()
+            rarity = table.labels.get(raw_rarity.lower()) if table else None
+            result["rarity"] = rarity or RARITY_NORMALIZE.get(raw_rarity.lower(), raw_rarity)
         else:
             remaining_header.append(line)
 
@@ -268,6 +266,11 @@ def parse_single_item(raw_text: str) -> dict[str, Any]:
         section_mods: list[str] = []
 
         for line in section:
+            # Translate property labels only. Keep names and mod text as copied for display.
+            if table and (prop := re.match(r"^([^:：]+)[:：]\s*(.*)$", line)):
+                label = table.labels.get(prop[1].strip().lower())
+                if label:
+                    line = f"{label}: {prop[2]}"
             if line.startswith(("Quality:", "Kalite:")):
                 val = _extract_first_float(line)
                 if val is not None:
@@ -458,8 +461,9 @@ def parse_poe2_items_with_text(raw_text: str) -> list[tuple[str, dict[str, Any]]
     if not normalized:
         return []
 
-    # Split when multiple items are pasted sequentially (each starts with Item Class: or Eşya Sınıfı:)
-    chunks = re.split(r"(?=(?:^|\n)(?:Item Class|Eşya Sınıfı):)", normalized)
+    classes, _ = _known_header_labels()
+    labels = "|".join(map(re.escape, classes))
+    chunks = re.split(rf"(?im)^(?=(?:{labels})[ \t]*[:：])", normalized)
     items: list[tuple[str, dict[str, Any]]] = []
     for chunk in chunks:
         chunk, _typed = split_typed_text(chunk)

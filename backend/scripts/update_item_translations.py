@@ -9,7 +9,7 @@ In an empty folder, create config.json:
     {
       "steam": "C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\common\\\\Path of Exile 2",
       "files": ["data/statdescriptions/stat_descriptions.csd"],
-      "translations": ["English", "Turkish"],
+      "translations": ["English", "Turkish", "Japanese"],
       "tables": [
         {"name": "BaseItemTypes", "columns": ["Id", "Name"]},
         {"name": "ItemClasses", "columns": ["Id", "Name"]},
@@ -20,7 +20,8 @@ In an empty folder, create config.json:
 
 run `npx pathofexile-dat` there, then:
 
-    python scripts/update_item_translations.py --export-dir <that folder> [--language Turkish]
+    python scripts/update_item_translations.py --export-dir <that folder> --language Turkish
+    python scripts/update_item_translations.py --export-dir <that folder> --language Japanese
 """
 
 from __future__ import annotations
@@ -132,7 +133,7 @@ def build(export: Path, language: str) -> dict:
             continue
         e, l = clean_game_text(str(a.get("Text") or "")), clean_game_text(str(b.get("Text") or ""))
         if e and l and e != l and "{" not in e and len(e) < 60:
-            labels.setdefault(l.rstrip(": ").strip(), e.rstrip(": ").strip())
+            labels.setdefault(l.rstrip(":： ").strip(), e.rstrip(":： ").strip())
 
     for loc, en in EXTRA_LABELS.get(language, {}).items():
         labels.setdefault(loc, en)
@@ -141,7 +142,7 @@ def build(export: Path, language: str) -> dict:
         "language": language,
         "source": "PoE 2 game data (stat_descriptions.csd, BaseItemTypes, ItemClasses, Words, ClientStrings)",
         "stats": stats,
-        "english_only_stats": sorted(set(english_only), key=lambda t: -len(t)),
+        "english_only_stats": sorted(set(english_only), key=lambda t: (-len(t), t)),
         "item_classes": _paired_names(export, "ItemClasses", "Name", language),
         "base_types": _paired_names(export, "BaseItemTypes", "Name", language),
         "words": _paired_names(export, "Words", "Text2", language),

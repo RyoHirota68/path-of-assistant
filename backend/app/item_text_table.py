@@ -22,7 +22,7 @@ SECTION_SEP = "--------"
 # A displayed value: sign, number, and the optional advanced-copy roll range '52(28-56)'
 _VALUE = r"[+-]?\d+(?:\.\d+)?(?:\(\d+(?:\.\d+)?-\d+(?:\.\d+)?\))?"
 _PLACEHOLDER_RE = re.compile(r"\{(\d*)(?::([^}]*))?\}")
-_LABEL_LINE_RE = re.compile(r"^([^:]+):\s*(.*)$")
+_LABEL_LINE_RE = re.compile(r"^([^:：]+)[:：]\s*(.*)$")
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 # Tags the client appends to a mod line. They are printed in English on the Turkish client too
 # (like '(augmented)' on the property lines), so only these English spellings are recognised.
@@ -287,5 +287,32 @@ def load_table(language: str = "turkish") -> ItemTextTable | None:
     path = DATA_DIR / f"item_text_{language.lower()}.json"
     try:
         return ItemTextTable(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+@lru_cache(maxsize=1)
+def installed_tables() -> tuple[ItemTextTable, ...]:
+    """Discover local tables once per process, never using clipboard text as a path."""
+    return tuple(
+        table for path in sorted(DATA_DIR.glob("item_text_*.json"))
+        if (table := load_table(path.stem.removeprefix("item_text_"))) is not None
+    )
+
+
+def table_for_item(source: str, language: str | None = None) -> ItemTextTable | None:
+    """Match the client's header labels, never the script of a player-chosen name."""
+    if language is not None:
+        return load_table(language)
+    labels = []
+    for line in source.partition(SECTION_SEP)[0].splitlines()[:2]:
+        match = _LABEL_LINE_RE.match(line.strip())
+        if match:
+            labels.append(match[1].strip().lower())
+    if not labels:
+        return None
+    matches = [
+        table for table in installed_tables()
+        if all(table.labels.get(key) in ("Item Class", "Rarity") for key in labels)
+    ]
+    return matches[0] if len(matches) == 1 else None

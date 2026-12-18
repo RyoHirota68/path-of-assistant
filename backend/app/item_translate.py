@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from app.item_text_table import normalise_decimal_commas
+from app.item_text_table import normalise_decimal_commas, table_for_item
 
 logger = logging.getLogger(__name__)
 
@@ -185,14 +185,12 @@ def verify_weapon_base(text: str) -> tuple[str, str | None, str | None]:
     return text, None, f"the base type '{base}' does not match the damage the item shows"
 
 
-def _with_known_lines(source: str, translated: str, language: str = "turkish") -> str:
+def _with_known_lines(source: str, translated: str, language: str | None = None) -> str:
     """The AI CLI's answer with every line the game text table knows taken from the table.
 
     The CLI is only needed for the unknown lines; a base type it made up is one PoB2 cannot read.
     """
-    from app.item_text_table import load_table
-
-    table = load_table(language)
+    table = table_for_item(source, language)
     return table.correct(source, translated) if table is not None else translated
 
 
@@ -237,7 +235,7 @@ def _cache_put(key: str, value: str, note: str | None = None) -> None:
             logger.info("Could not save item translation cache: %s", exc)
 
 
-def translate_item_offline(item_text: str, language: str = "turkish") -> dict[str, Any]:
+def translate_item_offline(item_text: str, language: str | None = None) -> dict[str, Any]:
     """Translate with the game's own text table (instant, no LLM).
 
     ``{"ok": True, "text": ...}`` only when every line is known and the checks pass;
@@ -245,14 +243,12 @@ def translate_item_offline(item_text: str, language: str = "turkish") -> dict[st
     ``cli_can_help`` is False when another translator could not do better: the game's own
     table named the base type exactly and that base does not give the damage shown.
     """
-    from app.item_text_table import load_table
-
     source = strip_advanced_headers(item_text)
     if is_english_item(source):
         return {"ok": True, "text": source, "source": "english"}
-    table = load_table(language)
+    table = table_for_item(source, language)
     if table is None:
-        return {"ok": False, "unknown": [], "error": f"No {language} item text table.", "cli_can_help": True}
+        return {"ok": False, "unknown": [], "error": f"No {language or 'matching'} item text table.", "cli_can_help": True}
     translated, unknown = table.translate(source)
     if unknown:
         return {
@@ -276,7 +272,7 @@ def translate_item_offline(item_text: str, language: str = "turkish") -> dict[st
     return {"ok": True, "text": translated, "source": "game data", **({"note": note} if note else {})}
 
 
-def english_text_for_metrics(item_text: str, language: str = "turkish") -> str | None:
+def english_text_for_metrics(item_text: str, language: str | None = None) -> str | None:
     """English text to read an item's life / resistance mods from, without starting the AI CLI.
 
     None for an English item (nothing to do). Otherwise the full translation when there is one
@@ -284,12 +280,10 @@ def english_text_for_metrics(item_text: str, language: str = "turkish") -> str |
     know with the rest left as copied: the stat patterns work line by line, so every translated
     line counts.
     """
-    from app.item_text_table import load_table
-
     source = strip_advanced_headers(item_text)
     if not source or is_english_item(source):
         return None
-    table = load_table(language)
+    table = table_for_item(source, language)
     partial: str | None = None
     if table is not None:
         partial, unknown = table.translate(source)
